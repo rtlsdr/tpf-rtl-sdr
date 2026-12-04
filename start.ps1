@@ -12,7 +12,7 @@ $isAdmin = ([Security.Principal.WindowsPrincipal] `
 ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
 if (-not $isAdmin) {
-    Write-Host "ERROR: ejecutá este script desde PowerShell como administrador." -ForegroundColor Red
+    Write-Host "ERROR: ejecuta este script desde PowerShell como administrador." -ForegroundColor Red
     exit 1
 }
 
@@ -20,7 +20,7 @@ if (-not $isAdmin) {
 try {
     usbipd --version | Out-Null
 } catch {
-    Write-Host "ERROR: usbipd-win no está instalado. Ejecutá setup.ps1 primero." -ForegroundColor Red
+    Write-Host "ERROR: usbipd-win no esta instalado. Ejecuta setup.ps1 primero." -ForegroundColor Red
     exit 1
 }
 
@@ -28,7 +28,7 @@ try {
 try {
     docker info | Out-Null
 } catch {
-    Write-Host "ERROR: Docker Desktop no está corriendo. Abrí Docker Desktop y volvé a intentar." -ForegroundColor Red
+    Write-Host "ERROR: Docker Desktop no esta corriendo. Abri Docker Desktop y volve a intentar." -ForegroundColor Red
     exit 1
 }
 
@@ -42,8 +42,8 @@ $usbipdOutput = usbipd list
 $rtlLine = $usbipdOutput | Select-String -Pattern "0bda:2838"
 
 if (-not $rtlLine) {
-    Write-Host "ERROR: no se encontró un RTL-SDR con VID:PID 0bda:2838." -ForegroundColor Red
-    Write-Host "Conectá el dongle y ejecutá start.ps1 nuevamente."
+    Write-Host "ERROR: no se encontro un RTL-SDR con VID:PID 0bda:2838." -ForegroundColor Red
+    Write-Host "Conecta el dongle y ejecuta start.ps1 nuevamente."
     exit 1
 }
 
@@ -65,12 +65,60 @@ wsl -d Ubuntu -- bash -lc "lsusb | grep -i '0bda:2838'"
 if ($LASTEXITCODE -ne 0) {
     Write-Host ""
     Write-Host "ERROR: Ubuntu/WSL no detecta el RTL-SDR." -ForegroundColor Red
-    Write-Host "Probá desconectar y reconectar el dongle, y ejecutá start.ps1 nuevamente."
+    Write-Host "Proba desconectar y reconectar el dongle, y ejecuta start.ps1 nuevamente."
     exit 1
 }
+
+# ============================================================
+# Sincronizar carpeta data completa: Windows -> WSL
+# ============================================================
+
+$ProjectWinPath = (Resolve-Path ".").Path
+$DataWinPath = Join-Path $ProjectWinPath "data"
+
+$WslUser = (wsl -d Ubuntu -- bash -lc "whoami").Trim()
+$WslDataWinPath = "\\wsl.localhost\Ubuntu\home\$WslUser\tpf-rtl-sdr\data"
+
+# Asegurar que ambas carpetas data existan
+if (-not (Test-Path $DataWinPath)) {
+    New-Item -ItemType Directory -Force -Path $DataWinPath | Out-Null
+}
+
+wsl -d Ubuntu -- bash -lc "mkdir -p ~/tpf-rtl-sdr/data"
+
+Write-Host "[DATA] Sincronizando data: Windows -> WSL..." -ForegroundColor Cyan
+
+# Copiar todo el contenido de data sin borrar archivos existentes en WSL.
+# -Force actualiza archivos con el mismo nombre.
+Copy-Item `
+    -Path (Join-Path $DataWinPath "*") `
+    -Destination $WslDataWinPath `
+    -Recurse `
+    -Force `
+    -ErrorAction SilentlyContinue
 
 # Ejecutar programa
 Write-Host "[5/5] Ejecutando analizador..." -ForegroundColor Cyan
 Write-Host ""
 
 wsl -d Ubuntu -- bash -lc "cd ~/tpf-rtl-sdr && ./scripts/run.sh"
+
+# ============================================================
+# Sincronizar carpeta data completa: WSL -> Windows
+# ============================================================
+
+if (Test-Path $WslDataWinPath) {
+
+    Write-Host ""
+    Write-Host "[DATA] Sincronizando data: WSL -> Windows..." -ForegroundColor Cyan
+
+    Copy-Item `
+        -Path (Join-Path $WslDataWinPath "*") `
+        -Destination $DataWinPath `
+        -Recurse `
+        -Force `
+        -ErrorAction SilentlyContinue
+
+    Write-Host "[DATA] Carpeta data guardada en:" -ForegroundColor Green
+    Write-Host "  $DataWinPath"
+}

@@ -1,4 +1,4 @@
-# setup.ps1
+﻿# setup.ps1
 # Setup inicial para usar el analizador RTL-SDR con Docker + WSL2.
 # Ejecutar desde PowerShell como administrador, dentro de la carpeta del proyecto.
 
@@ -22,6 +22,21 @@ if (-not (Test-Path ".\Dockerfile") -or -not (Test-Path ".\docker-compose.yml") 
     Write-Host "La carpeta debe contener Dockerfile, docker-compose.yml y app\main.py."
     exit 1
 }
+
+# Verificar conexion a Internet (sin abortar si no hay conexion)
+Write-Host "Verificando conexion a Internet..." -ForegroundColor Cyan
+try {
+    $InternetAvailable = Test-NetConnection -ComputerName "github.com" -Port 443 -InformationLevel Quiet -WarningAction SilentlyContinue
+} catch {
+    $InternetAvailable = $false
+}
+
+if ($InternetAvailable) {
+    Write-Host "Conexion a Internet disponible." -ForegroundColor Green
+} else {
+    Write-Host "Sin conexion a Internet. Se usaran los componentes instalados localmente." -ForegroundColor Yellow
+}
+Write-Host ""
 
 # Verificar winget
 Write-Host "[1/8] Verificando winget..." -ForegroundColor Cyan
@@ -66,7 +81,15 @@ foreach ($line in $wslListRaw) {
 if ($wslNames -contains "Ubuntu") {
     Write-Host "Ubuntu ya existe en WSL. Se omite instalacion." -ForegroundColor Green
 } else {
-    Write-Host "Ubuntu no existe. Instalando Ubuntu en WSL..." -ForegroundColor Yellow
+    Write-Host "Ubuntu no existe." -ForegroundColor Yellow
+
+    if (-not $InternetAvailable) {
+        Write-Host "ERROR: Ubuntu no esta instalado y no hay conexion a Internet." -ForegroundColor Red
+        Write-Host "Conectar el equipo a Internet y ejecutar setup.ps1 nuevamente."
+        exit 1
+    }
+
+    Write-Host "Instalando Ubuntu en WSL..." -ForegroundColor Yellow
     wsl --install -d Ubuntu
 
     Write-Host ""
@@ -86,17 +109,27 @@ if ($ubuntuLine -and ($ubuntuLine.Line -notmatch "\s2\s*$")) {
     wsl --set-version Ubuntu 2
 }
 
-# Actualizar WSL
+# Actualizar WSL solo si hay conexion
 Write-Host "[5/8] Verificando actualizacion de WSL..." -ForegroundColor Cyan
-wsl --update
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "Advertencia: wsl --update no termino correctamente. Se continua igual." -ForegroundColor Yellow
+if ($InternetAvailable) {
+    wsl --update
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Advertencia: wsl --update no termino correctamente. Se continua igual." -ForegroundColor Yellow
+    }
+} else {
+    Write-Host "Sin Internet: se omite wsl --update." -ForegroundColor Yellow
 }
 
 # Verificar usbipd-win
 Write-Host "[6/8] Verificando usbipd-win..." -ForegroundColor Cyan
 usbipd --version | Out-Null
 if ($LASTEXITCODE -ne 0) {
+    if (-not $InternetAvailable) {
+        Write-Host "ERROR: usbipd-win no esta instalado y no hay conexion a Internet." -ForegroundColor Red
+        Write-Host "Conectar el equipo a Internet y ejecutar setup.ps1 nuevamente."
+        exit 1
+    }
+
     Write-Host "usbipd-win no detectado. Instalando..." -ForegroundColor Yellow
     winget install --interactive --exact dorssel.usbipd-win
 
@@ -157,13 +190,10 @@ Write-Host "  $ProjectWinPath"
 Write-Host "hacia:" -ForegroundColor Cyan
 Write-Host "  $DestWinPath"
 
-if (Test-Path $DestWinPath) {
-    Remove-Item -Recurse -Force $DestWinPath
-}
+# Eliminar proyecto anterior directamente desde Linux/WSL
+wsl -d Ubuntu -- bash -lc "rm -rf ~/tpf-rtl-sdr && mkdir -p ~/tpf-rtl-sdr"
 
-New-Item -ItemType Directory -Force -Path $DestWinPath | Out-Null
-
-$ExcludeNames = @(".git", "data", "__pycache__", ".venv", "venv", ".pytest_cache")
+$ExcludeNames = @(".git", "__pycache__", ".venv", "venv", ".pytest_cache")
 
 Get-ChildItem -Force -LiteralPath $ProjectWinPath | Where-Object {
     $ExcludeNames -notcontains $_.Name
@@ -171,15 +201,44 @@ Get-ChildItem -Force -LiteralPath $ProjectWinPath | Where-Object {
     Copy-Item -LiteralPath $_.FullName -Destination $DestWinPath -Recurse -Force
 }
 
-# Construir Docker dentro de WSL
-Write-Host "[8/8] Construyendo imagen Docker..." -ForegroundColor Cyan
-
-wsl -d Ubuntu -- bash -lc "cd ~/tpf-rtl-sdr && mkdir -p data && touch data/.gitkeep && chmod +x scripts/*.sh && docker compose build"
-
+# Restaurar permisos Linux que se pierden al copiar desde Windows.
+# Esto se ejecuta SIEMPRE, aunque la imagen Docker ya exista.
+Write-Host "Preparando permisos y carpeta data dentro de WSL..." -ForegroundColor Cyan
+wsl -d Ubuntu -- bash -lc "cd ~/tpf-rtl-sdr && mkdir -p data && touch data/.gitkeep && chmod +x scripts/*.sh"
 if ($LASTEXITCODE -ne 0) {
-    Write-Host ""
-    Write-Host "ERROR: fallo la construccion de Docker." -ForegroundColor Red
+    Write-Host "ERROR: no se pudieron preparar los scripts dentro de WSL." -ForegroundColor Red
     exit 1
+}
+
+# Verificar/construir imagen Docker dentro de WSL
+Write-Host "[8/8] Verificando imagen Docker..." -ForegroundColor Cyan
+
+wsl -d Ubuntu -- bash -lc "docker image inspect tpf-rtl-sdr:latest >/dev/null 2>&1"
+$DockerImageExists = ($LASTEXITCODE -eq 0)
+
+if ($DockerImageExists) {
+    Write-Host "Imagen tpf-rtl-sdr:latest encontrada. Se omite la reconstruccion." -ForegroundColor Green
+} else {
+    Write-Host "La imagen Docker no existe y debe construirse." -ForegroundColor Yellow
+
+    if (-not $InternetAvailable) {
+        Write-Host ""
+        Write-Host "ERROR: la imagen Docker no existe y no hay conexion a Internet." -ForegroundColor Red
+        Write-Host "La primera construccion necesita descargar la imagen base y las dependencias."
+        Write-Host "Conectar el equipo a Internet y ejecutar setup.ps1 nuevamente."
+        exit 1
+    }
+
+    Write-Host "Construyendo imagen Docker..." -ForegroundColor Cyan
+    wsl -d Ubuntu -- bash -lc "cd ~/tpf-rtl-sdr && docker compose build"
+
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host ""
+        Write-Host "ERROR: fallo la construccion de Docker." -ForegroundColor Red
+        exit 1
+    }
+
+    Write-Host "Imagen Docker construida correctamente." -ForegroundColor Green
 }
 
 Write-Host ""

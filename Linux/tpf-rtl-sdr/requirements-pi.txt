@@ -1,0 +1,3 @@
+# Instalar desde .venv con --system-site-packages.
+# NumPy, Matplotlib, GPIO Zero y backend Qt se instalan con apt.
+pyrtlsdr==0.2.93
